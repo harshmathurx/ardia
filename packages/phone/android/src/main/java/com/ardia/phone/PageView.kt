@@ -230,7 +230,7 @@ class PageView(context: Context, appContext: AppContext) : ExpoView(context, app
         gestures.install()
         if (Build.VERSION.SDK_INT >= Build.VERSION_CODES.S) {
             scrollCaptureHint = View.SCROLL_CAPTURE_HINT_INCLUDE or View.SCROLL_CAPTURE_HINT_EXCLUDE_DESCENDANTS
-            setScrollCaptureCallback(PageScrollCapture(this))
+            setScrollCaptureCallback(PageScrollCallback(PageScrollCapture(this)))
         }
     }
 

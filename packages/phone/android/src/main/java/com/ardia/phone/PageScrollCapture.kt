@@ -10,7 +10,6 @@ import android.os.CancellationSignal
 import android.os.SystemClock
 import android.util.Log
 import android.view.Choreographer
-import android.view.ScrollCaptureCallback
 import android.view.ScrollCaptureSession
 import android.view.Surface
 import android.webkit.WebView
@@ -35,7 +34,7 @@ import kotlinx.coroutines.withContext
 import kotlinx.coroutines.withTimeoutOrNull
 
 @RequiresApi(Build.VERSION_CODES.S)
-internal class PageScrollCapture(private val host: Host) : ScrollCaptureCallback {
+internal class PageScrollCapture(private val host: Host) {
     interface Host {
         fun capturableWebView(): WebView?
 
@@ -78,7 +77,7 @@ internal class PageScrollCapture(private val host: Host) : ScrollCaptureCallback
     private val turns = Mutex()
     private var session: Session? = null
 
-    override fun onScrollCaptureSearch(signal: CancellationSignal?, onReady: Consumer<Rect>?) {
+    fun search(signal: CancellationSignal?, onReady: Consumer<Rect>?) {
         onReady ?: return
         val web = host.capturableWebView()
         val bounds = host.scrollBounds()
@@ -95,7 +94,7 @@ internal class PageScrollCapture(private val host: Host) : ScrollCaptureCallback
         signal?.setOnCancelListener { job.cancel() }
     }
 
-    override fun onScrollCaptureStart(captureSession: ScrollCaptureSession?, signal: CancellationSignal?, onReady: Runnable?) {
+    fun start(signal: CancellationSignal?, onReady: Runnable?) {
         val job = scope.launch {
             turns.withLock {
                 finish()
@@ -109,7 +108,7 @@ internal class PageScrollCapture(private val host: Host) : ScrollCaptureCallback
         }
     }
 
-    override fun onScrollCaptureImageRequest(captureSession: ScrollCaptureSession?, signal: CancellationSignal?, captureArea: Rect?, onComplete: Consumer<Rect>?) {
+    fun request(captureSession: ScrollCaptureSession?, signal: CancellationSignal?, captureArea: Rect?, onComplete: Consumer<Rect>?) {
         onComplete ?: return
         val width = captureSession?.scrollBounds?.width()
         if (captureSession == null || captureArea == null || width == null) {
@@ -130,7 +129,7 @@ internal class PageScrollCapture(private val host: Host) : ScrollCaptureCallback
         signal?.setOnCancelListener { job.cancel() }
     }
 
-    override fun onScrollCaptureEnd(onReady: Runnable?) {
+    fun end(onReady: Runnable?) {
         scope.launch {
             withContext(NonCancellable) { turns.withLock { finish() } }
             onReady?.run()

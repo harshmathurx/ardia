@@ -52,6 +52,16 @@ internal class PageScrollCapture(private val host: Host) {
         var cut = false
         var failed = false
         var tiles = 0
+        var lastArea: Rect? = null
+        var lastShot: Bitmap? = null
+        var lastAnswer: Rect? = null
+
+        fun forget() {
+            lastShot?.recycle()
+            lastShot = null
+            lastArea = null
+            lastAnswer = null
+        }
 
         fun rendererFor(target: Surface): HardwareRenderer {
             val current = renderer
@@ -66,6 +76,7 @@ internal class PageScrollCapture(private val host: Host) {
         }
 
         fun release() {
+            forget()
             renderer?.destroy()
             renderer = null
             surface = null
@@ -160,6 +171,14 @@ internal class PageScrollCapture(private val host: Host) {
         if (current.failed) return Rect()
         val web = current.web
         if (!web.isAttachedToWindow || web.width != width || web.height != current.viewport) return failed(current, "the page view changed")
+        val repeated = current.lastShot
+        val repeatedAnswer = current.lastAnswer
+        if (repeated != null && repeatedAnswer != null && current.lastArea == area) {
+            if (!present(current, captureSession, width, repeated)) return failed(current, "the capture surface is gone")
+            lab { "tile ${area.top}..${area.bottom}: asked again, presented the same rows" }
+            return Rect(repeatedAnswer)
+        }
+        current.forget()
         val pageHeight = ScrollCapturePlan.pageHeight(reportedHeight(web), current.viewport)
         val wantsFixed = ScrollCapturePlan.withinStart(area.top, area.bottom, current.viewport)
         val restyled = wantsFixed == current.fixedHidden
@@ -186,28 +205,38 @@ internal class PageScrollCapture(private val host: Host) {
             return Rect()
         }
         val shot = drawn(web, Rect(0, planned.sourceTop, web.width, planned.sourceTop + planned.rows)) ?: return failed(current, "the page didn't draw")
-        try {
-            currentCoroutineContext().ensureActive()
+        currentCoroutineContext().ensureActive()
+        if (!present(current, captureSession, width, shot)) {
+            shot.recycle()
+            return failed(current, "the capture surface is gone")
+        }
+        val answer = Rect(area.left, planned.top, area.right, planned.bottom)
+        current.lastArea = Rect(area)
+        current.lastShot = shot
+        current.lastAnswer = answer
+        current.tiles += 1
+        lab { "tile ${area.top}..${area.bottom}: drew ${planned.top}..${planned.bottom} from scroll $landed${if (wantsFixed) " with fixed elements" else ""}" }
+        return Rect(answer)
+    }
+
+    private fun present(current: Session, captureSession: ScrollCaptureSession, width: Int, shot: Bitmap): Boolean {
+        val surface: Surface = captureSession.surface ?: return false
+        return try {
             val node = current.node
-            node.setPosition(0, 0, width, planned.rows)
-            val canvas = node.beginRecording(width, planned.rows)
+            node.setPosition(0, 0, width, shot.height)
+            val canvas = node.beginRecording(width, shot.height)
             try {
-                canvas.drawBitmap(shot, null, Rect(0, 0, width, planned.rows), null)
+                canvas.drawBitmap(shot, null, Rect(0, 0, width, shot.height), null)
             } finally {
                 node.endRecording()
             }
-            val surface: Surface = captureSession.surface ?: return failed(current, "the capture surface is gone")
             current.rendererFor(surface).createRenderRequest().setWaitForPresent(true).syncAndDraw()
+            true
         } catch (gone: IllegalStateException) {
-            return failed(current, "the capture surface is gone")
+            false
         } catch (gone: IllegalArgumentException) {
-            return failed(current, "the capture surface is gone")
-        } finally {
-            shot.recycle()
+            false
         }
-        current.tiles += 1
-        lab { "tile ${area.top}..${area.bottom}: drew ${planned.top}..${planned.bottom} from scroll $landed${if (wantsFixed) " with fixed elements" else ""}" }
-        return Rect(area.left, planned.top, area.right, planned.bottom)
     }
 
     private fun failed(current: Session, reason: String): Rect {

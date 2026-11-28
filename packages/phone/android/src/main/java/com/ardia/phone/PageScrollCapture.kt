@@ -2,9 +2,9 @@ package com.ardia.phone
 
 import android.annotation.SuppressLint
 import android.graphics.Bitmap
-import android.graphics.Color
-import android.graphics.PorterDuff
+import android.graphics.HardwareRenderer
 import android.graphics.Rect
+import android.graphics.RenderNode
 import android.os.Build
 import android.os.CancellationSignal
 import android.os.SystemClock
@@ -12,6 +12,7 @@ import android.util.Log
 import android.view.Choreographer
 import android.view.ScrollCaptureCallback
 import android.view.ScrollCaptureSession
+import android.view.Surface
 import android.webkit.WebView
 import androidx.annotation.RequiresApi
 import androidx.webkit.WebViewCompat
@@ -45,11 +46,33 @@ internal class PageScrollCapture(private val host: Host) : ScrollCaptureCallback
     enum class Outcome(val wire: String) { Started("started"), Complete("complete"), Cancelled("cancelled"), Failed("failed") }
 
     private class Session(val web: WebView, val key: String, val start: Int, val viewport: Int, val scrollBar: Boolean, val startedAt: Long) {
+        val node = RenderNode("ardiaScrollCapture")
+        private var renderer: HardwareRenderer? = null
+        private var surface: Surface? = null
         var marked = false
         var fixedHidden = false
         var cut = false
         var failed = false
         var tiles = 0
+
+        fun rendererFor(target: Surface): HardwareRenderer {
+            val current = renderer
+            if (current != null && surface === target) return current
+            current?.destroy()
+            return HardwareRenderer().also {
+                it.setContentRoot(node)
+                it.setSurface(target)
+                renderer = it
+                surface = target
+            }
+        }
+
+        fun release() {
+            renderer?.destroy()
+            renderer = null
+            surface = null
+            node.discardDisplayList()
+        }
     }
 
     private val scope = CoroutineScope(SupervisorJob() + Dispatchers.Main.immediate)
@@ -133,14 +156,14 @@ internal class PageScrollCapture(private val host: Host) : ScrollCaptureCallback
         val web = current.web
         if (!web.isAttachedToWindow || web.width != width || web.height != current.viewport) return failed(current, "the page view changed")
         val pageHeight = ScrollCapturePlan.pageHeight(reportedHeight(web), current.viewport)
-        val wantsFixed = ScrollCapturePlan.showsFixed(area.top)
+        val wantsFixed = ScrollCapturePlan.withinStart(area.top, area.bottom, current.viewport)
         if (wantsFixed == current.fixedHidden) {
             val source = if (wantsFixed) PageScrollScripts.SHOW_FIXED else PageScrollScripts.HIDE_FIXED
             val changed = evaluateNumber(web, PageScrollScripts.script(source, current.key)) ?: return failed(current, "the page didn't answer")
             if (changed < 0) return failed(current, "the page changed")
             current.fixedHidden = !wantsFixed
         }
-        val target = ScrollCapturePlan.scrollFor(current.start, area.top, current.viewport, pageHeight)
+        val target = ScrollCapturePlan.scrollFor(current.start, area.top, area.bottom, current.viewport, pageHeight)
         val scale = scaleOf(web)
         val scriptLanded = evaluateNumber(web, PageScrollScripts.script(PageScrollScripts.SCROLL, current.key, ScrollCapturePlan.cssPixels(target, scale))) ?: return failed(current, "the page didn't answer")
         if (scriptLanded < 0) return failed(current, "the page changed")
@@ -160,13 +183,21 @@ internal class PageScrollCapture(private val host: Host) : ScrollCaptureCallback
         val shot = drawn(web) ?: return failed(current, "the page didn't draw")
         try {
             currentCoroutineContext().ensureActive()
-            val canvas = captureSession.surface.lockHardwareCanvas()
+            val node = current.node
+            node.setPosition(0, 0, width, planned.rows)
+            val canvas = node.beginRecording(width, planned.rows)
             try {
-                canvas.drawColor(Color.TRANSPARENT, PorterDuff.Mode.CLEAR)
                 canvas.drawBitmap(shot, Rect(0, planned.sourceTop, shot.width, planned.sourceTop + planned.rows), Rect(0, 0, width, planned.rows), null)
             } finally {
-                captureSession.surface.unlockCanvasAndPost(canvas)
+                node.endRecording()
             }
+            val renderer = current.rendererFor(captureSession.surface)
+            val committed = withTimeoutOrNull(COMMIT_WAIT_MILLIS) {
+                suspendCancellableCoroutine { continuation ->
+                    renderer.createRenderRequest().setFrameCommitCallback({ it.run() }) { if (continuation.isActive) continuation.resume(Unit) }.syncAndDraw()
+                }
+            }
+            if (committed == null) return failed(current, "the tile never reached the capture surface")
         } catch (gone: IllegalStateException) {
             return failed(current, "the capture surface is gone")
         } catch (gone: IllegalArgumentException) {
@@ -188,6 +219,7 @@ internal class PageScrollCapture(private val host: Host) : ScrollCaptureCallback
     private suspend fun finish() {
         val ended = session ?: return
         session = null
+        ended.release()
         val web = ended.web
         web.isVerticalScrollBarEnabled = ended.scrollBar
         val restored = evaluateNumber(web, PageScrollScripts.script(PageScrollScripts.SHOW_FIXED, ended.key, ScrollCapturePlan.cssPixels(ended.start, scaleOf(web))))
@@ -258,6 +290,7 @@ internal class PageScrollCapture(private val host: Host) : ScrollCaptureCallback
         private const val FRAME_WAIT_MILLIS = 100L
         private const val SCRIPT_WAIT_MILLIS = 2_000L
         private const val SEARCH_WAIT_MILLIS = 400L
+        private const val COMMIT_WAIT_MILLIS = 1_000L
         private var visualRequests = 0L
     }
 }

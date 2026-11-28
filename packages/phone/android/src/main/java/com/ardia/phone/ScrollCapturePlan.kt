@@ -14,7 +14,10 @@ internal object ScrollCapturePlan {
         return minOf(floor(reported), MAX_PAGE_HEIGHT.toDouble()).toInt()
     }
 
-    fun scrollFor(start: Int, areaTop: Int, viewport: Int, pageHeight: Int): Int {
+    fun withinStart(areaTop: Int, areaBottom: Int, viewport: Int): Boolean = areaTop >= 0 && areaBottom <= viewport && areaTop < areaBottom
+
+    fun scrollFor(start: Int, areaTop: Int, areaBottom: Int, viewport: Int, pageHeight: Int): Int {
+        if (withinStart(areaTop, areaBottom, viewport)) return start
         val bottom = maxOf(0, pageHeight - viewport)
         return (start.toLong() + areaTop).coerceIn(0L, bottom.toLong()).toInt()
     }
@@ -28,8 +31,6 @@ internal object ScrollCapturePlan {
         if (bottom <= top) return null
         return Tile((top - landed).toInt(), (bottom - top).toInt(), (top - start).toInt(), (bottom - start).toInt())
     }
-
-    fun showsFixed(areaTop: Int): Boolean = areaTop == 0
 
     fun landedWhereAsked(scriptLanded: Int, scale: Double, drawnScroll: Int): Boolean {
         if (!scale.isFinite() || scale <= 0) return false

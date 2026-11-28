@@ -24,19 +24,25 @@ class ScrollCapturePlanTest {
     fun theStartTileIsWhatWasOnScreen() {
         val tile = ScrollCapturePlan.tile(start = 3_000, areaTop = 0, areaBottom = viewport, landed = 3_000, viewport = viewport, pageHeight = 10_000)!!
         assertEquals(ScrollCapturePlan.Tile(sourceTop = 0, rows = viewport, top = 0, bottom = viewport), tile)
-        assertEquals(3_000, ScrollCapturePlan.scrollFor(3_000, 0, viewport, 10_000))
+        assertEquals(3_000, ScrollCapturePlan.scrollFor(3_000, 0, viewport, viewport, 10_000))
+    }
+
+    @Test
+    fun aTileInsideTheScreenYouTookIsDrawnWithoutScrolling() {
+        assertEquals(3_000, ScrollCapturePlan.scrollFor(3_000, 1_000, 2_000, viewport, 10_000))
+        assertEquals(ScrollCapturePlan.Tile(sourceTop = 1_000, rows = 1_000, top = 1_000, bottom = 2_000), ScrollCapturePlan.tile(3_000, 1_000, 2_000, landed = 3_000, viewport = viewport, pageHeight = 10_000))
     }
 
     @Test
     fun aTileBelowScrollsItsTopToTheViewportsTop() {
-        assertEquals(5_000, ScrollCapturePlan.scrollFor(3_000, 2_000, viewport, 10_000))
+        assertEquals(5_000, ScrollCapturePlan.scrollFor(3_000, 2_000, 4_000, viewport, 10_000))
         val tile = ScrollCapturePlan.tile(3_000, 2_000, 4_000, landed = 5_000, viewport = viewport, pageHeight = 10_000)!!
         assertEquals(ScrollCapturePlan.Tile(0, 2_000, 2_000, 4_000), tile)
     }
 
     @Test
     fun theLastTileStopsAtThePagesEndAndDrawsFromWhereTheScrollStopped() {
-        assertEquals(8_000, ScrollCapturePlan.scrollFor(3_000, 6_000, viewport, 10_000))
+        assertEquals(8_000, ScrollCapturePlan.scrollFor(3_000, 6_000, 8_000, viewport, 10_000))
         val tile = ScrollCapturePlan.tile(3_000, 6_000, 8_000, landed = 8_000, viewport = viewport, pageHeight = 10_000)!!
         assertEquals(ScrollCapturePlan.Tile(sourceTop = 1_000, rows = 1_000, top = 6_000, bottom = 7_000), tile)
         assertNull(ScrollCapturePlan.tile(3_000, 8_000, 10_000, landed = 8_000, viewport = viewport, pageHeight = 10_000))
@@ -44,9 +50,9 @@ class ScrollCapturePlanTest {
 
     @Test
     fun aTileAboveTheStartReachesThePagesTopAndNothingAboveIt() {
-        assertEquals(1_000, ScrollCapturePlan.scrollFor(3_000, -2_000, viewport, 10_000))
+        assertEquals(1_000, ScrollCapturePlan.scrollFor(3_000, -2_000, 0, viewport, 10_000))
         assertEquals(ScrollCapturePlan.Tile(0, 2_000, -2_000, 0), ScrollCapturePlan.tile(3_000, -2_000, 0, landed = 1_000, viewport = viewport, pageHeight = 10_000))
-        assertEquals(0, ScrollCapturePlan.scrollFor(3_000, -4_000, viewport, 10_000))
+        assertEquals(0, ScrollCapturePlan.scrollFor(3_000, -4_000, -2_000, viewport, 10_000))
         assertEquals(ScrollCapturePlan.Tile(0, 1_000, -3_000, -2_000), ScrollCapturePlan.tile(3_000, -4_000, -2_000, landed = 0, viewport = viewport, pageHeight = 10_000))
         assertNull(ScrollCapturePlan.tile(3_000, -6_000, -4_000, landed = 0, viewport = viewport, pageHeight = 10_000))
     }
@@ -59,7 +65,7 @@ class ScrollCapturePlanTest {
 
     @Test
     fun aPageShorterThanItsScreenGivesOnlyItsOwnRows() {
-        assertEquals(0, ScrollCapturePlan.scrollFor(0, 2_000, viewport, viewport))
+        assertEquals(0, ScrollCapturePlan.scrollFor(0, 2_000, 4_000, viewport, viewport))
         assertNull(ScrollCapturePlan.tile(0, 2_000, 4_000, landed = 0, viewport = viewport, pageHeight = viewport))
         assertNull(ScrollCapturePlan.tile(0, 0, 0, landed = 0, viewport = viewport, pageHeight = viewport))
         assertNull(ScrollCapturePlan.tile(0, 0, 2_000, landed = 0, viewport = 0, pageHeight = viewport))
@@ -67,15 +73,18 @@ class ScrollCapturePlanTest {
 
     @Test
     fun hugeOffsetsNeverOverflow() {
-        assertEquals(8_000, ScrollCapturePlan.scrollFor(Int.MAX_VALUE, Int.MAX_VALUE, viewport, 10_000))
-        assertEquals(0, ScrollCapturePlan.scrollFor(Int.MIN_VALUE, Int.MIN_VALUE, viewport, 10_000))
+        assertEquals(8_000, ScrollCapturePlan.scrollFor(Int.MAX_VALUE, Int.MAX_VALUE, Int.MAX_VALUE, viewport, 10_000))
+        assertEquals(0, ScrollCapturePlan.scrollFor(Int.MIN_VALUE, Int.MIN_VALUE, Int.MIN_VALUE + 1, viewport, 10_000))
     }
 
     @Test
-    fun fixedElementsShowOnlyInTheStartTile() {
-        assertTrue(ScrollCapturePlan.showsFixed(0))
-        assertFalse(ScrollCapturePlan.showsFixed(2_000))
-        assertFalse(ScrollCapturePlan.showsFixed(-2_000))
+    fun fixedElementsShowOnlyInTilesInsideTheScreenYouTook() {
+        assertTrue(ScrollCapturePlan.withinStart(0, 1_000, viewport))
+        assertTrue(ScrollCapturePlan.withinStart(1_000, 2_000, viewport))
+        assertFalse(ScrollCapturePlan.withinStart(1_000, 2_001, viewport))
+        assertFalse(ScrollCapturePlan.withinStart(2_000, 4_000, viewport))
+        assertFalse(ScrollCapturePlan.withinStart(-1_000, 0, viewport))
+        assertFalse(ScrollCapturePlan.withinStart(500, 500, viewport))
     }
 
     @Test

@@ -26,7 +26,6 @@ import kotlinx.coroutines.Dispatchers
 import kotlinx.coroutines.NonCancellable
 import kotlinx.coroutines.SupervisorJob
 import kotlinx.coroutines.currentCoroutineContext
-import kotlinx.coroutines.delay
 import kotlinx.coroutines.ensureActive
 import kotlinx.coroutines.launch
 import kotlinx.coroutines.suspendCancellableCoroutine
@@ -157,7 +156,8 @@ internal class PageScrollCapture(private val host: Host) : ScrollCaptureCallback
         if (!web.isAttachedToWindow || web.width != width || web.height != current.viewport) return failed(current, "the page view changed")
         val pageHeight = ScrollCapturePlan.pageHeight(reportedHeight(web), current.viewport)
         val wantsFixed = ScrollCapturePlan.withinStart(area.top, area.bottom, current.viewport)
-        if (wantsFixed == current.fixedHidden) {
+        val restyled = wantsFixed == current.fixedHidden
+        if (restyled) {
             val source = if (wantsFixed) PageScrollScripts.SHOW_FIXED else PageScrollScripts.HIDE_FIXED
             val changed = evaluateNumber(web, PageScrollScripts.script(source, current.key)) ?: return failed(current, "the page didn't answer")
             if (changed < 0) return failed(current, "the page changed")
@@ -165,11 +165,10 @@ internal class PageScrollCapture(private val host: Host) : ScrollCaptureCallback
         }
         val target = ScrollCapturePlan.scrollFor(current.start, area.top, area.bottom, current.viewport, pageHeight)
         val scale = scaleOf(web)
+        val moves = web.scrollY != target
         val scriptLanded = evaluateNumber(web, PageScrollScripts.script(PageScrollScripts.SCROLL, current.key, ScrollCapturePlan.cssPixels(target, scale))) ?: return failed(current, "the page didn't answer")
         if (scriptLanded < 0) return failed(current, "the page changed")
-        awaitPaint(web)
-        delay(SETTLE_MILLIS)
-        awaitPaint(web)
+        if (moves || restyled) awaitPaint(web)
         if (!ScrollCapturePlan.landedWhereAsked(scriptLanded, scale, web.scrollY)) {
             awaitPaint(web)
             lab { "scroll settled late: the page said ${scriptLanded}css, the view ${web.scrollY}px" }
@@ -180,24 +179,18 @@ internal class PageScrollCapture(private val host: Host) : ScrollCaptureCallback
             lab { "tile ${area.top}..${area.bottom}: outside the page (height $pageHeight)" }
             return Rect()
         }
-        val shot = drawn(web) ?: return failed(current, "the page didn't draw")
+        val shot = drawn(web, Rect(0, planned.sourceTop, web.width, planned.sourceTop + planned.rows)) ?: return failed(current, "the page didn't draw")
         try {
             currentCoroutineContext().ensureActive()
             val node = current.node
             node.setPosition(0, 0, width, planned.rows)
             val canvas = node.beginRecording(width, planned.rows)
             try {
-                canvas.drawBitmap(shot, Rect(0, planned.sourceTop, shot.width, planned.sourceTop + planned.rows), Rect(0, 0, width, planned.rows), null)
+                canvas.drawBitmap(shot, null, Rect(0, 0, width, planned.rows), null)
             } finally {
                 node.endRecording()
             }
-            val renderer = current.rendererFor(captureSession.surface)
-            val committed = withTimeoutOrNull(COMMIT_WAIT_MILLIS) {
-                suspendCancellableCoroutine { continuation ->
-                    renderer.createRenderRequest().setFrameCommitCallback({ it.run() }) { if (continuation.isActive) continuation.resume(Unit) }.syncAndDraw()
-                }
-            }
-            if (committed == null) return failed(current, "the tile never reached the capture surface")
+            current.rendererFor(captureSession.surface).createRenderRequest().setWaitForPresent(true).syncAndDraw()
         } catch (gone: IllegalStateException) {
             return failed(current, "the capture surface is gone")
         } catch (gone: IllegalArgumentException) {
@@ -243,13 +236,12 @@ internal class PageScrollCapture(private val host: Host) : ScrollCaptureCallback
     @Suppress("DEPRECATION")
     private fun reportedHeight(web: WebView): Double = web.contentHeight.toDouble() * web.scale
 
-    private suspend fun drawn(web: WebView): Bitmap? {
-        val region = Rect(0, 0, web.width, web.height)
-        val first = PageCapture.drawView(web, region, web.width, web.height)
+    private suspend fun drawn(web: WebView, region: Rect): Bitmap? {
+        val first = PageCapture.drawView(web, region, region.width(), region.height())
         if (!PageCapture.isBlank(first, blackIsBlank = true)) return first
         first.recycle()
         awaitPaint(web)
-        val second = PageCapture.drawView(web, region, web.width, web.height)
+        val second = PageCapture.drawView(web, region, region.width(), region.height())
         if (!PageCapture.isBlank(second, blackIsBlank = false)) return second
         second.recycle()
         return null
@@ -285,12 +277,10 @@ internal class PageScrollCapture(private val host: Host) : ScrollCaptureCallback
 
     companion object {
         const val EVENT = "pages.scrollCapture"
-        private const val SETTLE_MILLIS = 80L
         private const val VISUAL_STATE_WAIT_MILLIS = 500L
         private const val FRAME_WAIT_MILLIS = 100L
         private const val SCRIPT_WAIT_MILLIS = 2_000L
         private const val SEARCH_WAIT_MILLIS = 400L
-        private const val COMMIT_WAIT_MILLIS = 1_000L
         private var visualRequests = 0L
     }
 }

@@ -78,7 +78,8 @@ internal class PageScrollCapture(private val host: Host) : ScrollCaptureCallback
     private val turns = Mutex()
     private var session: Session? = null
 
-    override fun onScrollCaptureSearch(signal: CancellationSignal, onReady: Consumer<Rect>) {
+    override fun onScrollCaptureSearch(signal: CancellationSignal?, onReady: Consumer<Rect>?) {
+        onReady ?: return
         val web = host.capturableWebView()
         val bounds = host.scrollBounds()
         if (web == null || bounds.isEmpty) {
@@ -91,26 +92,32 @@ internal class PageScrollCapture(private val host: Host) : ScrollCaptureCallback
             lab { if (offered) "offered ${bounds.width()}x${bounds.height()}" else "refused: ${if (zoomed == null) "the page didn't answer" else if (zoomed != 0) "pinch-zoomed" else "the page changed"}" }
             onReady.accept(if (offered) Rect(bounds) else Rect())
         }
-        signal.setOnCancelListener { job.cancel() }
+        signal?.setOnCancelListener { job.cancel() }
     }
 
-    override fun onScrollCaptureStart(captureSession: ScrollCaptureSession, signal: CancellationSignal, onReady: Runnable) {
+    override fun onScrollCaptureStart(captureSession: ScrollCaptureSession?, signal: CancellationSignal?, onReady: Runnable?) {
         val job = scope.launch {
             turns.withLock {
                 finish()
                 session = host.capturableWebView()?.let { begin(it) }
             }
-            onReady.run()
+            onReady?.run()
         }
-        signal.setOnCancelListener {
+        signal?.setOnCancelListener {
             job.cancel()
             scope.launch { withContext(NonCancellable) { turns.withLock { finish() } } }
         }
     }
 
-    override fun onScrollCaptureImageRequest(captureSession: ScrollCaptureSession, signal: CancellationSignal, captureArea: Rect, onComplete: Consumer<Rect>) {
+    override fun onScrollCaptureImageRequest(captureSession: ScrollCaptureSession?, signal: CancellationSignal?, captureArea: Rect?, onComplete: Consumer<Rect>?) {
+        onComplete ?: return
+        val width = captureSession?.scrollBounds?.width()
+        if (captureSession == null || captureArea == null || width == null) {
+            lab { "tile refused: the system sent no ${if (captureSession == null) "session" else if (captureArea == null) "area" else "scroll bounds"}" }
+            onComplete.accept(Rect())
+            return
+        }
         val area = Rect(captureArea)
-        val width = captureSession.scrollBounds.width()
         val job = scope.launch {
             val captured = try {
                 turns.withLock { tile(captureSession, width, area) }
@@ -120,13 +127,13 @@ internal class PageScrollCapture(private val host: Host) : ScrollCaptureCallback
             }
             onComplete.accept(captured)
         }
-        signal.setOnCancelListener { job.cancel() }
+        signal?.setOnCancelListener { job.cancel() }
     }
 
-    override fun onScrollCaptureEnd(onReady: Runnable) {
+    override fun onScrollCaptureEnd(onReady: Runnable?) {
         scope.launch {
             withContext(NonCancellable) { turns.withLock { finish() } }
-            onReady.run()
+            onReady?.run()
         }
     }
 
@@ -190,7 +197,8 @@ internal class PageScrollCapture(private val host: Host) : ScrollCaptureCallback
             } finally {
                 node.endRecording()
             }
-            current.rendererFor(captureSession.surface).createRenderRequest().setWaitForPresent(true).syncAndDraw()
+            val surface: Surface = captureSession.surface ?: return failed(current, "the capture surface is gone")
+            current.rendererFor(surface).createRenderRequest().setWaitForPresent(true).syncAndDraw()
         } catch (gone: IllegalStateException) {
             return failed(current, "the capture surface is gone")
         } catch (gone: IllegalArgumentException) {
